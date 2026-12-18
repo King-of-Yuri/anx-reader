@@ -442,6 +442,7 @@ export class Paginator extends HTMLElement {
   #loadingPrev = false
   #pendingRelocate = null
   #isSnapping = false
+  #selectionScrollLocked = false
   constructor() {
     super()
     this.#root.innerHTML = `<style>
@@ -679,13 +680,14 @@ export class Paginator extends HTMLElement {
 
     const flow = this.getAttribute('flow')
     if (flow === 'scrolled') {
+      this.#selectionScrollLocked = false
       this.#container.style.overflowX = 'auto'
       this.#container.style.overflowY = 'auto'
     } else if (vertical) {
       this.#container.style.overflowX = 'hidden'
-      this.#container.style.overflowY = 'auto'
+      this.#container.style.overflowY = this.#selectionScrollLocked ? 'hidden' : 'auto'
     } else {
-      this.#container.style.overflowX = 'auto'
+      this.#container.style.overflowX = this.#selectionScrollLocked ? 'hidden' : 'auto'
       this.#container.style.overflowY = 'hidden'
     }
     if (flow === 'scrolled') {
@@ -839,8 +841,27 @@ export class Paginator extends HTMLElement {
       .finally(() => {
         this.#isSnapping = false
         // Restore overflow after snap is complete
-        element.style[overflowProp] = prevOverflow
+        element.style[overflowProp] = this.#selectionScrollLocked ? 'hidden' : 'auto'
       })
+  }
+  #hasActiveSelection() {
+    const hostSel = window.getSelection()
+    if (hostSel && !hostSel.isCollapsed && hostSel.toString().length > 0) return true
+    const docSel = this.#view?.document?.getSelection?.()
+    if (docSel && !docSel.isCollapsed && docSel.toString().length > 0) return true
+    return false
+  }
+  setSelectionScrollLocked(locked) {
+    const nextLocked = Boolean(locked) && !this.scrolled
+    if (this.#selectionScrollLocked === nextLocked) return
+    this.#selectionScrollLocked = nextLocked
+    if (!this.#container) return
+    const overflowProp = this.scrollProp === 'scrollLeft' ? 'overflowX' : 'overflowY'
+    if (nextLocked) {
+      this.#container.style[overflowProp] = 'hidden'
+    } else if (!this.#isSnapping) {
+      this.#container.style[overflowProp] = 'auto'
+    }
   }
   #onTouchStart(e) {
     const touch = e.changedTouches[0]
@@ -871,7 +892,29 @@ export class Paginator extends HTMLElement {
     }))
   }
   #onTouchMove(e) {
-    if (window.getSelection()?.toString()) return
+    if (this.#hasActiveSelection()) {
+      const touch = e.changedTouches[0]
+      const state = this.#touchState
+      if (touch && state && !this.scrolled && !state.selectionTurnTriggered) {
+        const dx = touch.screenX - state.startTouch.x
+        const dy = touch.screenY - state.startTouch.y
+        const isHorizontal = this.scrollProp === 'scrollLeft'
+        const primary = isHorizontal ? dx : dy
+        const secondary = isHorizontal ? dy : dx
+        const forward = isHorizontal
+          ? (this.#rtl ? primary > 30 : primary < -30)
+          : primary < -30
+        if (forward && Math.abs(primary) > Math.abs(secondary) * 1.5) {
+          state.selectionTurnTriggered = true
+          this.dispatchEvent(new CustomEvent('selection-page-turn', {
+            detail: { direction: 'next' },
+            bubbles: true,
+            composed: true,
+          }))
+        }
+      }
+      return
+    }
 
     const touch = e.changedTouches[0]
     const state = this.#touchState
@@ -976,6 +1019,10 @@ export class Paginator extends HTMLElement {
     }))
 
     this.#touchScrolled = false
+    if (this.#hasActiveSelection() || state?.selectionTurnTriggered) {
+      this.#touchState = null
+      return
+    }
     if (this.scrolled) {
       this.#touchState = null
       this.#touchScrolled = false
